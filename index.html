@@ -229,7 +229,7 @@ document.getElementById('helpClose').addEventListener('click', () => setHelp(fal
 helpBox.addEventListener('click', e => { if (e.target === helpBox) setHelp(false); });   // 바깥 눌러도 닫혀요
 
 addEventListener('keydown', e => {
-  try { ensureAudio(); } catch (err) {}
+  try { ensureAudio(); unlockSpeech(); } catch (err) {}
   const k = keyName(e);
   if (helpOpen) {   // 설명 창이 열려 있으면 Esc / Enter / 스페이스로 닫기만
     if (k === 'Escape' || k === 'Enter' || k === 'Space') { setHelp(false); e.preventDefault(); }
@@ -266,7 +266,7 @@ const isTouchDevice = matchMedia('(pointer: coarse)').matches || 'ontouchstart' 
 let touchOn = isTouchDevice, padKind = '';
 const padL = document.getElementById('padL'), padR = document.getElementById('padR'), pauseBtn = document.getElementById('tPause');
 const touchBtn = document.getElementById('touchBtn');
-function vkDown(k) { try { ensureAudio(); } catch (e) {} if (!keys[k]) pressed[k] = true; keys[k] = true; }
+function vkDown(k) { try { ensureAudio(); unlockSpeech(); } catch (e) {} if (!keys[k]) pressed[k] = true; keys[k] = true; }
 function vkUp(k) { keys[k] = false; }
 // 버튼 하나 만들기: key는 키 이름(또는 누를 때 키 이름을 알려주는 함수)
 function makeBtn(label, key, style = '', cls = '') {
@@ -1246,7 +1246,7 @@ cv.addEventListener('mousemove', e => {
   if (h.kind === 'stage' && h.i !== stageIdx) { stageIdx = h.i; beep(500, 0.05, 'square', 0.05); }
 });
 cv.addEventListener('click', e => {
-  try { ensureAudio(); } catch (err) {}
+  try { ensureAudio(); unlockSpeech(); } catch (err) {}
   if (quitAsk > 0) { pressed['Space'] = true; return; }   // "나갈까요?" 창에서 화면을 톡 = 계속하기
   const h = hitTest(mousePos(e));
   if (!h) return;
@@ -2011,8 +2011,9 @@ function ttsDone(id) { if (id !== tts.id) return; tts.speaking = false; tts.kind
 function pickVoice() {
   try {
     const vs = speechSynthesis.getVoices();
-    tts.voice = vs.find(v => /en-US/i.test(v.lang) && /Google|Aria|Jenny|Samantha|Zira/i.test(v.name))
-             || vs.find(v => /en-US/i.test(v.lang)) || vs.find(v => /^en/i.test(v.lang)) || null;
+    // 안드로이드는 언어 이름을 en_US 처럼 밑줄로 적기도 해요
+    tts.voice = vs.find(v => /en[-_]US/i.test(v.lang) && /Google|Aria|Jenny|Samantha|Zira/i.test(v.name))
+             || vs.find(v => /en[-_]US/i.test(v.lang)) || vs.find(v => /^en/i.test(v.lang)) || null;
   } catch (e) {}
 }
 if (hasBrowserTTS) { pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; }
@@ -2040,7 +2041,10 @@ function speakEn(text, kind) {
 function browserSpeak(text, kind) {
   if (!hasBrowserTTS) { ttsDone(tts.id); return; }
   try {
-    speechSynthesis.cancel();
+    // 📱 안드로이드(갤럭시 등): cancel() 바로 뒤에 speak() 하면 소리가 사라질 때가 있어서,
+    //    읽던 게 있을 때만 멈추고 잠깐 쉬었다가 읽어요
+    const busy = speechSynthesis.speaking || speechSynthesis.pending;
+    if (busy) speechSynthesis.cancel();
     const id = ++tts.id, u = new SpeechSynthesisUtterance(text);
     u.lang = 'en-US'; if (tts.voice) u.voice = tts.voice;
     u.rate = 0.85; u.pitch = 1.05; u.volume = 1;           // 천천히, 또박또박
@@ -2048,8 +2052,21 @@ function browserSpeak(text, kind) {
     const done = () => ttsDone(id);
     u.onend = done; u.onerror = done;
     clearTimeout(tts.timer); tts.timer = setTimeout(done, 20000);
-    speechSynthesis.speak(u);
+    const go = () => {
+      if (id !== tts.id) return;   // 그사이 다른 걸 읽기 시작했으면 그만
+      try { speechSynthesis.resume(); } catch (e) {}   // 멈춤 상태로 굳어 있을 때 풀어 줘요
+      speechSynthesis.speak(u);
+    };
+    if (busy) setTimeout(go, 150); else go();
   } catch (e) { tts.speaking = false; tts.kind = ''; }
+}
+// 📱 폰 브라우저는 화면을 처음 톡 할 때 한 번 소리를 내 줘야 그다음부터 읽어 줘요 (소리 없는 짧은 말로 풀어 둬요)
+let speechUnlocked = false;
+function unlockSpeech() {
+  if (speechUnlocked || !hasBrowserTTS) return;
+  speechUnlocked = true;
+  try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; u.lang = 'en-US'; speechSynthesis.speak(u); } catch (e) {}
+  pickVoice();   // 폰에서는 목소리 목록이 늦게 와서 한 번 더 찾아요
 }
 function stopSpeak() {
   tts.id++; tts.speaking = false; tts.kind = ''; tts.via = ''; clearTimeout(tts.timer);
