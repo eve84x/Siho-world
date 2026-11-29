@@ -1221,6 +1221,7 @@ function hitTest(p) {
     }
     if (st.ph === 'end' && race.role === 'host' && inRect(p, RACE_START)) return { kind: 'race-again' };
     if (st.ph === 'run' && st.res === -2 && me >= 0 && !st.pl[me].lk) {
+      if (hasSpeech && inRect(p, RACE_MIC)) return { kind: 'race-mic' };   // 🎤 말로 답하기
       if ((i = find(4, raceAnsRect)) >= 0) return { kind: 'race-ans', i };
       if (inRect(p, { x: 100, y: 40, w: 600, h: 76 })) return { kind: 'race-replay' };
     }
@@ -1233,6 +1234,7 @@ function hitTest(p) {
   }
   if (scene === 'select' && (i = find(ROSTER.length, cardRect)) >= 0 && isUnlocked(ROSTER[i])) return { kind: 'card', i };
   if (scene === 'stage' && (i = find(NORMAL, stageRect)) >= 0) return { kind: 'stage', i };
+  if (scene === 'fight' && mathMicOk() && inRect(p, MATH_MIC)) return { kind: 'math-mic' };   // 🎤 말로 답하기
   if (math.on && scene === 'fight' && math.q && !math.res && !math.locked[net.on && net.role === 'guest' ? 2 : 1] && (i = find(4, answerRect)) >= 0) return { kind: 'answer', i };
   if (isEnglish() && scene === 'fight' && math.q && !math.res && inRect(p, { x: 100, y: 92, w: 600, h: 70 })) return { kind: 'replay' };   // 문제를 누르면 다시 듣기
   if (['story', 'retry', 'survOver', 'gameover'].includes(scene)) return { kind: 'next' };
@@ -1285,6 +1287,8 @@ cv.addEventListener('click', e => {
     race.myChar = i; beep(500, 0.05, 'square', 0.05);
   }
   if (h.kind === 'race-ans') { if (race.role === 'host') raceAnswer(0, h.i); else raceGuestAnswer(h.i); }
+  if (h.kind === 'math-mic') mathMic();                                                // 🎤 말로 답하기
+  if (h.kind === 'race-mic') raceMic();
   if (h.kind === 'replay') readQuestion();                                             // 영어 대전: 다시 듣기
   if (h.kind === 'next') pressed['Enter'] = true;                                      // 이야기 넘기기, 다시 도전 등
 });
@@ -2091,6 +2095,186 @@ function speechText(q) {
 function readQuestion() { if (isEnglish() && math.q) speakEn(speechText(math.q), 'q'); }
 function readAnswer() { if (isEnglish() && math.q) speakEn(`The answer is: ${sayable(math.q.sayAns || math.q.ans)}.`, 'a'); }
 
+// =====================================================================
+// 🎤 말로 답하기 — 🎤 버튼을 톡 하고 답을 말하면 그 보기를 골라요 (Chrome 의 음성 인식)
+//   영어 문제는 영어로 ("apple", "number two"), 수학 문제는 한국어로 ("십이", "2번") 들어요
+// =====================================================================
+const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+const hasSpeech = !!SpeechRec;
+const speech = { on: false, rec: null, msg: '', msgT: 0, ok: false };
+const NUM_WORDS = { zero: 0, oh: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
+  eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19,
+  twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90 };
+// 글자를 비교하기 쉽게: 소문자, 기호 빼기, 영어 숫자 말은 숫자로 ("twenty one" → "21")
+function speechNorm(s) {
+  const words = String(s).toLowerCase().replace(/[’']/g, '').replace(/[−–]/g, '-')   // 수학 보기의 − (빼기 기호)도 같은 것으로.replace(/[^a-z0-9가-힣.\-/ ]+/g, ' ')
+    .replace(/(\d)\s*(이에요|예요|이요|입니다|요)(?=\s|$)/g, '$1')   // "12요", "5입니다" → 숫자만
+    .replace(/\.(?=\s|$)/g, '').trim().split(/\s+/);
+  const out = [];
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i], n = NUM_WORDS[w];
+    if (n === undefined) { out.push(w); continue; }
+    let v = n;
+    if (n >= 20 && n % 10 === 0 && NUM_WORDS[words[i + 1]] > 0 && NUM_WORDS[words[i + 1]] < 10) { v += NUM_WORDS[words[i + 1]]; i++; }
+    if (words[i + 1] === 'hundred') { v *= 100; i++; }
+    out.push(String(v));
+  }
+  return out.join(' ');
+}
+const compact = s => speechNorm(s).replace(/\s+/g, '');
+function editDist(a, b) {
+  const d = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    let prev = d[0]; d[0] = i;
+    for (let j = 1; j <= b.length; j++) { const t = d[j]; d[j] = Math.min(d[j] + 1, d[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1)); prev = t; }
+  }
+  return d[b.length];
+}
+// "2번", "number two", "second" 처럼 번호로 말했으면 그 번호 (0~3), 아니면 -1
+function spokenIndex(t) {
+  let m = /^(?:number|no|넘버)\s*([1-4])$/.exec(t); if (m) return +m[1] - 1;                          // number two
+  m = /^([1-4]|일|이|삼|사)\s*번(?:이요|요|이에요|입니다)?$/.exec(t);                                    // 2번, 이번
+  if (m) return '1234'.includes(m[1]) ? +m[1] - 1 : '일이삼사'.indexOf(m[1]);
+  const o = ['first', 'second', 'third', 'fourth'].indexOf(t); if (o >= 0) return o;
+  const k = /^(첫|두|세|네)\s*번째/.exec(t); if (k) return '첫두세네'.indexOf(k[1]);
+  return -1;
+}
+// ---- 🔢 수학: 한국어로 말한 숫자를 숫자로 ("십이" → 12, "다섯" → 5, "사분의 삼" → 3/4, "삼 점 오" → 3.5, "마이너스 삼" → -3)
+const KO_DIG = { 영: 0, 공: 0, 일: 1, 이: 2, 삼: 3, 사: 4, 오: 5, 육: 6, 륙: 6, 칠: 7, 팔: 8, 구: 9 };
+const KO_UNIT = { 십: 10, 백: 100, 천: 1000 };
+function sinoNum(w) {   // 일이삼… 십백천만 으로만 된 말 → 숫자 (아니면 null)
+  if (!/^[영공일이삼사오육륙칠팔구십백천만]+$/.test(w)) return null;
+  let total = 0, sec = 0, cur = null;
+  for (const ch of w) {
+    if (ch in KO_DIG) { if (cur !== null) return null; cur = KO_DIG[ch]; }
+    else if (ch === '만') { total += (sec + (cur ?? 0) || 1) * 10000; sec = 0; cur = null; }
+    else { sec += (cur ?? 1) * KO_UNIT[ch]; cur = null; }
+  }
+  return total + sec + (cur ?? 0);
+}
+const KO_NATIVE_TENS = { 열: 10, 스물: 20, 스무: 20, 서른: 30, 마흔: 40, 쉰: 50 };
+const KO_NATIVE_ONES = { 하나: 1, 한: 1, 둘: 2, 두: 2, 셋: 3, 세: 3, 넷: 4, 네: 4, 다섯: 5, 여섯: 6, 일곱: 7, 여덟: 8, 아홉: 9 };
+function nativeNum(w) {   // 하나 둘 셋… 열두, 스물다섯 → 숫자 (아니면 null)
+  let v = 0, rest = w;
+  for (const [k, n] of Object.entries(KO_NATIVE_TENS)) if (rest.startsWith(k)) { v = n; rest = rest.slice(k.length); break; }
+  if (!rest) return v || null;
+  return KO_NATIVE_ONES[rest] !== undefined ? v + KO_NATIVE_ONES[rest] : null;
+}
+// 말 속의 한국어 숫자를 숫자로 바꾸고, 분수·소수·음수 모양으로 맞춰요
+function mathSpeech(s) {
+  let t = String(s).replace(/[−–]/g, '-').replace(/,/g, '').replace(/(마이너스|음수)\s*/g, '-')
+                   .replace(/분의/g, ' 분의 ').replace(/점(?=\s*[\d영공일이삼사오육칠팔구])/g, ' 점 ');   // "사분의삼" → "사 분의 삼"
+  const conv = w => w ? (sinoNum(w) ?? nativeNum(w)) : null;
+  t = t.replace(/[가-힣]+/g, w => {
+    // "십이요" 는 십이 + 요 (십 + 이요 가 아니에요): 끝말을 짧은 것부터 떼어 보며 숫자가 되는지 봐요
+    for (const end of ['', '요', '입니다', '예요', '이에요', '이요']) {
+      if (end && !w.endsWith(end)) continue;
+      const n = conv(w.slice(0, w.length - end.length));
+      if (n !== null) return String(n);
+    }
+    return w;
+  });
+  t = t.replace(/(\d+)\s*분의\s*(\d+)/g, '$2/$1')            // 4분의3 → 3/4
+       .replace(/(\d+)\s*점\s*(\d+)/g, '$1.$2')                // 3점5 → 3.5
+       .replace(/(\d+)\s*\/\s*(\d+)/g, '$1/$2')
+       .replace(/-\s+(\d)/g, '-$1');
+  return t.match(/-?\d+(?:\.\d+)?(?:\/\d+)?/g) || [];
+}
+const numVal = s => { const m = /^(-?\d+(?:\.\d+)?)(?:\/(\d+))?$/.exec(s); return m ? (m[2] ? +m[1] / +m[2] : +m[1]) : NaN; };
+// 들은 말(후보 여러 개)과 보기 4개를 맞춰 봐요. 확실할 때만 번호를, 아니면 -1
+function matchSpoken(alts, choices) {
+  const cs = choices.map(compact);
+  // 🔢 보기가 모두 숫자(분수·소수·음수)면 숫자로 맞춰요
+  if (cs.length && cs.every(c => /^-?\d+(?:\.\d+)?(?:\/\d+)?$/.test(c))) {
+    for (const a of alts) { const i = spokenIndex(speechNorm(a)); if (i >= 0) return i; }   // "2번", "두 번째"
+    for (const a of alts) {
+      const nums = [...new Set(mathSpeech(speechNorm(a)))];
+      if (nums.length !== 1) continue;   // 숫자가 하나만 들렸을 때만
+      const i = cs.indexOf(nums[0]); if (i >= 0) return i;
+      const v = numVal(nums[0]), same = cs.map((c, k) => Math.abs(numVal(c) - v) < 1e-9 ? k : -1).filter(k => k >= 0);
+      if (same.length === 1) return same[0];   // 6/8 이라고 해도 3/4 와 같으면 (하나뿐일 때만)
+    }
+    return -1;
+  }
+  for (const a of alts) {   // 1) 보기와 똑같이 말했어요
+    const t = compact(a), i = cs.indexOf(t);
+    if (t && i >= 0 && cs.indexOf(t, i + 1) < 0) return i;
+  }
+  for (const a of alts) {   // 2) 번호로 말했어요 ("2번", "number two")
+    const i = spokenIndex(speechNorm(a)); if (i >= 0) return i;
+  }
+  for (const a of alts) {   // 3) "the answer is apple" 처럼 보기가 말 속에 들어 있어요 (제일 긴 것 하나만)
+    const t = compact(a);
+    const hits = cs.map((c, i) => c.length >= 2 && t.includes(c) ? i : -1).filter(i => i >= 0);
+    if (hits.length) { hits.sort((x, y) => cs[y].length - cs[x].length); if (hits.length === 1 || cs[hits[0]].length > cs[hits[1]].length) return hits[0]; }
+  }
+  for (const a of alts) {   // 4) 발음이 조금 달라도 제일 비슷한 보기 (두 번째와 확실히 차이 날 때만)
+    const t = compact(a); if (t.length < 2) continue;
+    const sc = cs.map(c => c ? 1 - editDist(t, c) / Math.max(t.length, c.length) : 0);
+    const best = sc.indexOf(Math.max(...sc)), second = Math.max(...sc.filter((_, i) => i !== best));
+    if (sc[best] >= 0.7 && sc[best] - second >= 0.15) return best;
+  }
+  // 5) 보기가 숫자가 아닌데 "two" / "2" 만 말했으면 번호로 봐요
+  if (!cs.some(c => /^-?[\d.\/]+$/.test(c)))
+    for (const a of alts) { const t = compact(a); if (/^[1-4]$/.test(t)) return +t - 1; }
+  return -1;
+}
+function speechSay(msg, ok) { speech.msg = msg; speech.ok = !!ok; speech.msgT = Date.now(); }
+function stopListening() { if (speech.rec) { try { speech.rec.abort(); } catch (e) {} } speech.rec = null; speech.on = false; }
+// 듣기 시작: getQ = 지금 문제 {choices, qn}, en = 영어로 듣기, answer(i) = 그 보기 고르기
+function startListening(getQ, en, answer) {
+  if (!hasSpeech) return;
+  if (speech.on) { stopListening(); return; }   // 한 번 더 누르면 그만 듣기
+  const q0 = getQ(); if (!q0) return;
+  stopSpeak();   // 문제 읽는 소리를 마이크가 듣지 않게 멈춰요
+  const rec = new SpeechRec();
+  rec.lang = en ? 'en-US' : 'ko-KR'; rec.interimResults = false; rec.maxAlternatives = 5; rec.continuous = false;
+  speech.rec = rec; speech.on = true; speechSay('🎤 듣는 중... 답을 말해요!', true);
+  rec.onresult = e => {
+    const r = e.results[0]; if (!r) return;
+    const alts = [...r].map(x => x.transcript).filter(Boolean), heard = alts[0] || '';
+    const q = getQ();
+    if (!q || q.qn !== q0.qn) return;   // 그사이 문제가 바뀌었어요
+    const i = matchSpoken(alts, q.choices);
+    if (i >= 0) { speechSay(`🎤 "${heard}" → ${i + 1}번`, true); answer(i); }
+    else speechSay(`🎤 "${heard}" ... 잘 모르겠어요. 다시 톡 하고 말해요!`, false);
+  };
+  rec.onerror = e => {
+    const c = e && e.error;
+    speechSay(c === 'not-allowed' || c === 'service-not-allowed' ? '🎤 마이크가 막혀 있어요. 주소창 왼쪽 아이콘 → 마이크 허용!'
+            : c === 'no-speech' ? '🎤 안 들렸어요. 다시 톡 하고 말해요!'
+            : c === 'network' ? '🎤 인터넷 연결을 확인해요!' : c === 'aborted' ? '' : '🎤 다시 톡 하고 말해요!', false);
+  };
+  rec.onend = () => { if (speech.rec === rec) { speech.rec = null; speech.on = false; } };
+  try { rec.start(); } catch (e) { stopListening(); speechSay('🎤 다시 톡 하고 말해요!', false); }
+}
+const speechMsgOn = () => speech.msg && (speech.on || Date.now() - speech.msgT < 2500);
+function drawMicBtn(b, enabled) {
+  const col = speech.on ? (Math.floor(Date.now() / 300) % 2 ? '#ffe14d' : '#ffb84d') : enabled ? '#7dff7d' : '#666';
+  ctx.fillStyle = col; ctx.fillRect(b.x, b.y, b.w, b.h);
+  ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.strokeRect(b.x, b.y, b.w, b.h);
+  text('🎤', b.x + b.w / 2, b.y + b.h / 2 + 2, 24, '#14203a');
+  text(speech.on ? '듣는 중' : '말하기', b.x + b.w / 2, b.y + b.h - 6, 12, '#14203a');
+}
+// 수학·영어 대전: 내가 몇 P 인지, 마이크를 쓸 수 있는지 (한 기기 둘이 하기는 누구 말인지 몰라서 안 써요)
+const MATH_MIC = { x: 708, y: 162, w: 84, h: 62 };
+const mathMe = () => net.on && net.role === 'guest' ? 2 : 1;
+const mathMicShown = () => hasSpeech && math.on && math.q && !(mode === 'duo' && !net.on);
+const mathMicOk = () => mathMicShown() && !math.res && !math.locked[mathMe()];
+function mathMic() {
+  if (!mathMicOk()) return;
+  startListening(() => math.q && !math.res ? { choices: math.q.choices, qn: math.qn } : null, isEnglish(),
+                 i => { if (net.on && net.role === 'guest') netGuestAnswer(i); else mathAnswer(1, i); });
+}
+// 레이스
+const RACE_MIC = { x: 708, y: 114, w: 84, h: 62 };
+const raceMicOk = () => { const st = race.st, me = raceMyIdx(); return hasSpeech && st && st.ph === 'run' && st.res === -2 && me >= 0 && !st.pl[me].lk; };
+function raceMic() {
+  if (!raceMicOk()) return;
+  startListening(() => { const st = race.st, q = raceQ(); return st && q && st.res === -2 ? { choices: q.choices, qn: st.qn } : null; }, raceEn(),
+                 i => { if (race.role === 'host') raceAnswer(0, i); else raceGuestAnswer(i); });
+}
+
 function mathNewQ() {
   math.q = makeQ(quizGrade(), quizList()); math.t = 0; math.locked = {}; math.picked = {}; math.res = null; math.qn++;
   setTimeout(readQuestion, 350);   // 띵~ 소리 다음에 문제를 읽어 줘요
@@ -2196,8 +2380,10 @@ function drawMath() {
     ctx.fillStyle = '#e74c3c'; ctx.fillRect(x, y, 20, 18); text(String(i + 1), x + 10, y + 14, 13, '#fff');          // 1P 키
     if (mode === 'duo' && !net.on) { ctx.fillStyle = '#2e86de'; ctx.fillRect(x + w - 20, y, 20, 18); text(['7', '8', '9', '0'][i], x + w - 10, y + 14, 13, '#fff'); }   // 2P 키
   }
+  if (mathMicShown()) drawMicBtn(MATH_MIC, mathMicOk());   // 🎤 말하기 버튼
   // 결과
-  if (math.res) {
+  if (speechMsgOn() && !math.res) fitText(speech.msg, W / 2, 238, 580, 15, speech.ok ? '#7dff7d' : '#ffa07a');   // 🎤 들은 말
+  else if (math.res) {
     const r = math.res.who;
     const msg = r === 1 ? `${p1.look.name} 정답! 공격!` : r === 2 ? `${p2.look.name} 정답! 공격!` : `정답은 ${q.ans}`;
     text(msg, W / 2, 238, 18, r === 1 ? '#ff9a8a' : r === 2 ? '#9ad0ff' : '#ffe14d');
@@ -3140,7 +3326,9 @@ function drawRaceRoom() {
     ctx.fillStyle = '#e74c3c'; ctx.fillRect(b.x, b.y, 20, 18); text(String(i + 1), b.x + 10, b.y + 14, 13, '#fff');
   }
   const r = st.res, msg = r >= 0 ? `${r + 1}P ${CHARS[ROSTER[st.pl[r].c] || 'siho'].name} 정답! ` + (st.kd === 2 ? '4연속! 두 칸 앞으로 + 필살기!' : st.kd === 1 ? '🔥 3연속 콤보! 두 칸 앞으로!' : '한 칸 앞으로!') : r === -1 ? `정답은 ${q.ans}` : me >= 0 && st.pl[me].lk ? '땡! 이 문제는 쉬어요' : '정답을 톡! 제일 먼저 맞히면 한 칸 앞으로!';
-  text(msg, W / 2, 214, 16, r >= 0 ? '#7dff7d' : '#ffe14d');
+  if (hasSpeech && st.ph === 'run') drawMicBtn(RACE_MIC, raceMicOk());   // 🎤 말하기 버튼
+  if (speechMsgOn() && r === -2) fitText(speech.msg, W / 2, 214, 580, 15, speech.ok ? '#7dff7d' : '#ffa07a');   // 🎤 들은 말
+  else text(msg, W / 2, 214, 16, r >= 0 ? '#7dff7d' : '#ffe14d');
   if (st.ban && !race.fxAnim) { ctx.fillStyle = 'rgba(255,204,51,0.9)'; ctx.fillRect(W / 2 - 170, 232, 340, 30); text(st.ban, W / 2, 253, 17, '#2a1f45'); }
 }
 const raceAnsRect = i => ({ x: 116 + i * 144, y: 122, w: 136, h: 48 });
@@ -3148,7 +3336,7 @@ const raceAnsRect = i => ({ x: 116 + i * 144, y: 122, w: 136, h: 48 });
 function goTitle() {
   if (net.on || net.role) netLeave();
   if (race.role) raceLeave();
-  stopSpeak();
+  stopSpeak(); stopListening(); speech.msg = '';
   quitAsk = 0; scene = 'title'; sceneT = 0; codeEntry.on = false;
   story.ending = false; p2.spell = false; math.on = false; mathReset();
   projectiles = []; hazards = []; particles = []; superText = null; comboPop = null;
