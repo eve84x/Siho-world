@@ -79,7 +79,7 @@
   <div class="card">
     <h2>📖 시호 파이터 설명서</h2>
     <div class="row"><b>혼자 하기 (컴퓨터랑 싸우기)</b>: ← → 걷기 · ↑ 점프 · ↓ 막기 · <b>1</b> 펀치 · <b>2</b> 킥 · <b>3</b> 불꽃 쏘기 · <b>4</b> 필살기 (파워 가득 찼을 때!)</div>
-    <div class="row"><b>둘이 하기 (각자 폰으로)</b>: 두 사람이 각자 폰에서 시호 파이터 링크를 열어요 → 한 명은 <b>방 만들기</b>, 다른 한 명은 그 <b>방 번호</b>를 톡! → 각자 캐릭터를 골라서 대전 · 방장이 싸울 장소를 골라요 · 격투, 수학 대전, 영어 대전 모두 돼요</div>
+    <div class="row"><b>둘이 하기 (각자 폰으로)</b>: 두 사람이 각자 폰에서 시호 파이터 링크를 열어요 → 한 명은 <b>방 만들기</b>, 다른 한 명은 그 <b>방 번호</b>를 톡! (목록에 안 보이면 <b>🔢 방 번호로 들어가기</b>에 4자리 번호를 입력) → 각자 캐릭터를 골라서 대전 · 방장이 싸울 장소를 골라요 · 격투, 수학 대전, 영어 대전 모두 돼요</div>
     <div class="row"><b>콤보 기술</b> (혼자 하기 키): <b>1 1 1</b> 3단 콤보 (마지막은 어퍼컷!) · <b>2 2</b> 돌려차기 콤보 · <b>↓+1</b> 어퍼컷 · <b>↓+2</b> 다리 걸기</div>
     <div class="row"><b>처음 화면 메뉴</b>: <b>↑ ↓</b> 로 고르고 <b>Enter</b> 로 시작! (숫자 1~5를 누르면 그 메뉴로 바로 이동)</div>
     <div class="row"><b>싸우는 방식 고르기</b>: 혼자 하기 · 둘이 하기 · 스토리 · 서바이벌을 고르면 먼저 <b>격투</b> (몸으로 싸우기) · <b>수학 대전</b> · <b>영어 대전</b> 중에서 골라요</div>
@@ -233,6 +233,15 @@ addEventListener('keydown', e => {
   const k = keyName(e);
   if (helpOpen) {   // 설명 창이 열려 있으면 Esc / Enter / 스페이스로 닫기만
     if (k === 'Escape' || k === 'Enter' || k === 'Space') { setHelp(false); e.preventDefault(); }
+    return;
+  }
+  if (codePadOpen()) {   // 🔢 방 번호 입력판: 숫자 / 지우기(Backspace) / 들어가기(Enter) / 취소(Esc)
+    const d = /^(Digit|Numpad)(\d)$/.exec(k);
+    if (d) codePadKey(d[2]);
+    else if (k === 'Backspace') codePadKey('del');
+    else if (k === 'Enter' || k === 'NumpadEnter') codePadKey('ok');
+    else if (k === 'Escape') codePadKey('cancel');
+    e.preventDefault();
     return;
   }
   if (k === 'KeyM') toggleMusic();
@@ -1173,10 +1182,16 @@ function hitTest(p) {
   if (helpOpen || quitAsk > 0) return null;
   const find = (n, rect) => { for (let i = 0; i < n; i++) if (inRect(p, rect(i))) return i; return -1; };
   let i;
+  // 🔢 방 번호 입력판이 열려 있으면 입력판만 눌러요
+  if (codePadOpen()) {
+    if ((i = find(CODE_KEYS.length, codeKeyRect)) >= 0) return { kind: 'code-key', v: CODE_KEYS[i] };
+    return inRect(p, CODE_CANCEL) ? { kind: 'code-key', v: 'cancel' } : null;
+  }
   // 🌐 온라인 로비 버튼
   if (scene === 'online') {
     if (net.state === 'ready' && !net.role) {
       if (inRect(p, NET_CREATE)) return { kind: 'net-create' };
+      if (inRect(p, NET_CODE)) return { kind: 'code-open', for: 'net' };
       const list = netHostList();
       if ((i = find(list.length, netJoinRect)) >= 0) return { kind: 'net-join', code: list[i] };
     }
@@ -1187,6 +1202,7 @@ function hitTest(p) {
   if (scene === 'raceOnline') {
     if (net.state === 'ready' && !race.role) {
       if (inRect(p, NET_CREATE)) return { kind: 'race-create' };
+      if (inRect(p, NET_CODE)) return { kind: 'code-open', for: 'race' };
       const list = raceRoomList();
       if ((i = find(list.length, netJoinRect)) >= 0 && list[i].n < RACE_MAX) return { kind: 'race-join', code: list[i].code };
     }
@@ -1249,6 +1265,8 @@ cv.addEventListener('click', e => {
   if (h.kind === 'answer') { if (net.on && net.role === 'guest') netGuestAnswer(h.i); else mathAnswer(1, h.i); }   // 수학 대전: 답 클릭!
   if (h.kind === 'net-create') netCreate();                                            // 🌐 방 만들기
   if (h.kind === 'net-join') netJoin(h.code);                                          // 🌐 방 들어가기
+  if (h.kind === 'code-open') openCodePad(h.for);                                      // 🔢 번호로 들어가기
+  if (h.kind === 'code-key') codePadKey(h.v);
   if (h.kind === 'net-back') goTitle();
   // 🏁 영어 레이스
   if (h.kind === 'race-create') raceCreate();
@@ -2494,9 +2512,17 @@ async function netJoin(code) {
   if (net.role) return;
   net.role = 'guest'; net.code = code; net.status = '방에 들어가는 중...';
   try {
-    net.room = await net.api.join('siho-' + code);
+    const room = net.room = await net.api.join('siho-' + code);
     try { net.room.onPeers(() => {}); } catch (e) {}
     await net.room.presence({ role: 'guest' });
+    net.status = `방 번호 ${code} 의 방장 태블릿을 찾는 중...`;
+    const found = await waitForRole(room, 'host', 12000);
+    if (net.room !== room) return;   // 기다리는 동안 돌아가기를 눌렀어요
+    if (!found) {
+      try { room.leave().catch(() => {}); } catch (e) {}
+      net.role = ''; net.room = null; net.status = `방 번호 ${code} 에 연결하지 못했어요. 번호와 와이파이를 확인해요!`;
+      return;
+    }
     net.on = true; net.status = ''; netEnterSelect();
   } catch (e) { net.status = '방에 들어가지 못했어요. 다시 해 봐요!'; net.role = ''; net.room = null; }
 }
@@ -2632,7 +2658,50 @@ function guestFrame() {
   setSong(scene === 'gameover' ? 'win' : STAGES[stageIdx].song);
 }
 // 로비 화면의 버튼 칸
-const NET_CREATE = { x: W / 2 - 150, y: 112, w: 300, h: 52 };
+const NET_CREATE = { x: W / 2 - 310, y: 112, w: 300, h: 52 };
+const NET_CODE = { x: W / 2 + 10, y: 112, w: 300, h: 52 };   // 🔢 방 번호 눌러서 들어가기
+// ---- 🔢 방 번호 입력판 (목록에 방이 안 보여도 번호만 알면 방장 태블릿에 바로 연결해요) ----
+const codeEntry = { on: false, for: 'net', digits: '' };
+const CODE_KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', 'del', '0', 'ok'];
+const codeKeyRect = i => ({ x: W / 2 - 145 + (i % 3) * 100, y: 150 + Math.floor(i / 3) * 58, w: 90, h: 50 });
+const CODE_CANCEL = { x: W / 2 - 70, y: 388, w: 140, h: 34 };
+const codePadOpen = () => codeEntry.on && (scene === 'online' || scene === 'raceOnline');
+function openCodePad(kind) { codeEntry.on = true; codeEntry.for = kind; codeEntry.digits = ''; beep(500, 0.05, 'square', 0.05); }
+function codePadKey(v) {
+  if (v === 'cancel') { codeEntry.on = false; beep(400, 0.05, 'square', 0.05); return; }
+  if (v === 'del') { codeEntry.digits = codeEntry.digits.slice(0, -1); beep(450, 0.04, 'square', 0.05); return; }
+  if (v === 'ok') {
+    if (codeEntry.digits.length !== 4) { beep(200, 0.12, 'square', 0.08); return; }
+    const code = codeEntry.digits; codeEntry.on = false; beep(900, 0.12, 'square', 0.1);
+    if (codeEntry.for === 'race') raceJoin(code); else netJoin(code);
+    return;
+  }
+  if (/^\d$/.test(v) && codeEntry.digits.length < 4) { codeEntry.digits += v; beep(600, 0.04, 'square', 0.05); }
+}
+function drawCodePad() {
+  ctx.fillStyle = 'rgba(0,0,0,0.6)'; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = '#2a1f45'; ctx.fillRect(W / 2 - 165, 28, 330, 404);
+  ctx.strokeStyle = '#ffcc33'; ctx.lineWidth = 3; ctx.strokeRect(W / 2 - 165, 28, 330, 404);
+  text('방 번호 4자리를 눌러요', W / 2, 62, 22, '#ffcc33');
+  const shown = [0, 1, 2, 3].map(i => codeEntry.digits[i] || '_').join('  ');
+  ctx.fillStyle = '#14203a'; ctx.fillRect(W / 2 - 145, 78, 290, 58);
+  text(shown, W / 2, 122, 40, '#fff');
+  CODE_KEYS.forEach((v, i) => {
+    const ok = v === 'ok', del = v === 'del';
+    const col = ok ? (codeEntry.digits.length === 4 ? '#7dff7d' : '#557755') : del ? '#ffa07a' : '#7dd3fc';
+    btnRect(codeKeyRect(i), ok ? '들어가기' : del ? '지우기' : v, col, '#14203a', ok || del ? 18 : 26);
+  });
+  btnRect(CODE_CANCEL, '취소', '#5a4b80', '#fff', 16);
+}
+// 방에 들어간 뒤 방장이 보일 때까지 기다려요 (없는 번호면 false)
+async function waitForRole(room, role, ms) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    try { if (room.peers().some(p => !p.sameTab && p.presence && p.presence.role === role)) return true; } catch (e) {}
+    await new Promise(r => setTimeout(r, 200));
+  }
+  return false;
+}
 const netJoinRect = i => ({ x: W / 2 - 200, y: 196 + i * 48, w: 400, h: 40 });
 const NET_BACK = { x: W / 2 - 80, y: 394, w: 160, h: 36 };
 function btnRect(b, label, color, txt = '#2a1f45', size = 20) {
@@ -2656,23 +2725,25 @@ function drawOnline() {
     text('(같은 기기에서 둘이 하려면 "한 기기에서 같이"를 골라요)', W / 2, 228, 15, '#aef');
   } else {
     btnRect(NET_CREATE, '방 만들기 (내가 방장!)', net.role ? '#888' : '#ffcc33', '#2a1f45', 21);
+    btnRect(NET_CODE, '🔢 방 번호로 들어가기', net.role ? '#888' : '#7dff7d', '#14203a', 20);
     const list = netHostList();
     text('친구가 만든 방 (눌러서 들어가기)', W / 2, 186, 15, '#aef');
     if (!list.length) text('아직 열린 방이 없어요. 친구가 방을 만들면 여기에 나와요!', W / 2, 222, 15, '#ccc');
     // 몇 대가 연결됐는지 (1대면 다른 폰이 아직 이 게임에 연결되지 않은 거예요)
     let n = 1; try { n = Math.max(1, net.api.peers().length); } catch (e) {}
-    text(`지금 시호 파이터에 연결된 폰: ${n}대${n === 1 ? ' (친구 폰은 아직 연결 안 됨)' : ''}`, W / 2, 364, 13, n > 1 ? '#7dff7d' : '#ffa07a');
+    text(`지금 시호 파이터에 연결된 폰: ${n}대${n === 1 ? ' (목록에 방이 안 보이면 "방 번호로 들어가기"를 눌러요)' : ''}`, W / 2, 364, 13, n > 1 ? '#7dff7d' : '#ffa07a');
     list.forEach((code, i) => btnRect(netJoinRect(i), `${i + 1}.  방 번호 ${code}  ·  들어가기 ▶`, '#7dd3fc', '#14203a', 18));
   }
   if (net.status) text(net.status, W / 2, 380, 16, '#ffe14d');
   btnRect(NET_BACK, '◀ 돌아가기', '#5a4b80', '#fff', 16);
   text('Enter = 방 만들기 · 숫자 1~4 = 그 방에 들어가기', W / 2, 446, 12, '#aaa');
+  if (codePadOpen()) drawCodePad();
 }
 function drawNetWait() {
   ctx.fillStyle = 'rgba(0,0,0,0.7)'; ctx.fillRect(0, 0, W, H);
   text('방을 만들었어요!', W / 2, 90, 30, '#ffcc33');
   text(`방 번호  ${net.code}`, W / 2, 170, 56, '#fff');
-  text('친구 태블릿에서: 둘이 하기 → 각자 태블릿으로 → 이 방 번호를 눌러요', W / 2, 230, 16, '#aef');
+  text('친구 태블릿에서: 둘이 하기 → 이 방 번호를 톡! (목록에 없으면 "방 번호로 들어가기"에 입력)', W / 2, 230, 16, '#aef');
   text('친구를 기다리는 중' + '.'.repeat(1 + Math.floor(sceneT / 20) % 3), W / 2, 290, 22, '#ffe14d');
   btnRect(NET_BACK, '취소', '#5a4b80', '#fff', 16);
 }
@@ -2736,9 +2807,18 @@ async function raceJoin(code) {
   if (race.role || !net.api) return;
   race.role = 'guest'; race.code = code; race.status = '방에 들어가는 중...';
   try {
-    race.room = await net.api.join('race-' + code); try { race.room.onPeers(() => {}); } catch (e) {}
+    const room = race.room = await net.api.join('race-' + code); try { race.room.onPeers(() => {}); } catch (e) {}
     Object.assign(race, { st: null, lostT: 0, lastQn: -1, lastRes: -2, ans: null, prize: null, awarded: false, lastPhase: '', status: '' });
     await race.room.presence({ role: 'racer', c: race.myChar, ans: null });
+    race.status = `방 번호 ${code} 의 방장 폰을 찾는 중...`;
+    const found = await waitForRole(room, 'rhost', 12000);
+    if (race.room !== room) return;   // 기다리는 동안 돌아가기를 눌렀어요
+    if (!found) {
+      try { room.leave().catch(() => {}); } catch (e) {}
+      race.role = ''; race.room = null; race.status = `방 번호 ${code} 에 연결하지 못했어요. 번호와 와이파이를 확인해요!`;
+      return;
+    }
+    race.status = '';
     scene = 'raceRoom'; sceneT = 0; stageIdx = 7; GRAV = 0.8;
   } catch (e) { race.status = '방에 들어가지 못했어요. 다시 해 봐요!'; race.role = ''; race.room = null; }
 }
@@ -2906,6 +2986,7 @@ function drawRaceOnline() {
     }
   } else {
     btnRect(NET_CREATE, '레이스 방 만들기 (내가 방장!)', race.role ? '#888' : '#ffcc33', '#2a1f45', 20);
+    btnRect(NET_CODE, '🔢 방 번호로 들어가기', race.role ? '#888' : '#7dff7d', '#14203a', 20);
     const list = raceRoomList();
     text('친구가 만든 레이스 방 (눌러서 들어가기)', W / 2, 186, 15, '#aef');
     if (!list.length) text('아직 열린 방이 없어요. 친구가 방을 만들면 여기에 나와요!', W / 2, 222, 15, '#ccc');
@@ -2915,6 +2996,7 @@ function drawRaceOnline() {
   }
   if (race.status) text(race.status, W / 2, 382, 15, '#ffe14d');
   btnRect(NET_BACK, '◀ 돌아가기', '#5a4b80', '#fff', 16);
+  if (codePadOpen()) drawCodePad();
 }
 function drawRaceRoom() {
   const st = race.st;
@@ -2939,7 +3021,7 @@ function drawRaceRoom() {
     }
     if (isHost) btnRect(RACE_START, '▶ 레이스 시작!', '#ffcc33', '#2a1f45', 20);
     else text('방장이 "레이스 시작!"을 누를 때까지 기다려요', W / 2, 410, 17, '#ffe14d');
-    text(`친구 폰에서: 레이스 → 방 번호 ${st.code} 를 톡!  ·  ← → 키로도 캐릭터를 바꿀 수 있어요`, W / 2, 442, 12, '#aaa');
+    text(`친구 폰에서: 레이스 → 방 번호 ${st.code} 를 톡! (목록에 없으면 번호로 들어가기)  ·  ← → 키로도 캐릭터를 바꿀 수 있어요`, W / 2, 442, 12, '#aaa');
     return;
   }
   // ----- 레이스 길 (4줄) -----
@@ -3045,7 +3127,7 @@ function goTitle() {
   if (net.on || net.role) netLeave();
   if (race.role) raceLeave();
   stopSpeak();
-  quitAsk = 0; scene = 'title'; sceneT = 0;
+  quitAsk = 0; scene = 'title'; sceneT = 0; codeEntry.on = false;
   story.ending = false; p2.spell = false; math.on = false; mathReset();
   projectiles = []; hazards = []; particles = []; superText = null; comboPop = null;
   p1.reset(); p2.reset();
@@ -3064,6 +3146,11 @@ function goBack() {
 }
 
 function update() {
+  if (codePadOpen()) {   // 🔢 입력판이 열려 있는 동안 게임 키는 쉬어요 (터치 ◀ 버튼 = 취소)
+    if (pressed['Back'] || pressed['Escape']) codePadKey('cancel');
+    for (const k in pressed) delete pressed[k];
+    return;
+  }
   if (pressed['Back']) {
     delete pressed['Back'];
     if (scene !== 'title' && !goBack()) pressed['Escape'] = true;
